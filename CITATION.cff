@@ -1,10 +1,10 @@
 cff-version: 1.2.0
-message: "If you use Stremm, please cite it as below. Update this file when the paper is published."
+message: "If you use Stremm, please cite it as below."
 title: "Stremm: guarded model updates from data streams without serving interruption"
 version: 0.3.0
 license: Apache-2.0
-repository-code: "https://github.com/[ORGANISATION]/stremm"
+repository-code: "https://github.com/vaishnaviwangalwar-cpu/stremm"
 authors:
-  - family-names: "[Family name]"
-    given-names: "[Given name]"
-    affiliation: "[Affiliation]"
+  - family-names: "wangalwar"
+    given-names: "Vaishnavi"
+    affiliation: "Department of Artificial Intelligence & Data Science, Dr. D. Y. Patil Institute of Technology, Pune, India"

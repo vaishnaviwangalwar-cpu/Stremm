@@ -16,5 +16,5 @@ limits and report anything beyond them.
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Email the maintainers at `[security contact to be added]`
+Please do not open a public issue. Email the maintainers at vaishnaviwangalwar@gmail.com
 with a description and steps to reproduce. We aim to acknowledge reports within a week.
