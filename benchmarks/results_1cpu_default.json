@@ -1,0 +1,55 @@
+{
+  "env": {
+    "cpus": 1,
+    "python": "3.12.3",
+    "platform": "Linux-6.18.44-fc-v185-x86_64-with-glibc2.39",
+    "rate": 300.0,
+    "threads": 4,
+    "switch_interval": 0.005
+  },
+  "idle": {
+    "count": 1627,
+    "errors": 0,
+    "p50_ms": 0.3294944763183594,
+    "p99_ms": 1.4493465423583984,
+    "p999_ms": 12.416601181030273,
+    "max_ms": 13.33928108215332
+  },
+  "ingest": {
+    "count": 1400,
+    "errors": 0,
+    "p50_ms": 0.36406517028808594,
+    "p99_ms": 11.78598403930664,
+    "p999_ms": 13.803482055664062,
+    "max_ms": 14.458417892456055,
+    "p99_vs_idle": 8.131929593683171
+  },
+  "update": {
+    "count": 1909,
+    "errors": 0,
+    "p50_ms": 0.3604888916015625,
+    "p99_ms": 10.402441024780273,
+    "p999_ms": 16.60633087158203,
+    "max_ms": 18.046140670776367,
+    "p99_vs_idle": 7.177331797993091
+  },
+  "update_runtime_stats": {
+    "triggers": 1,
+    "promotions": 1,
+    "rejections": 0,
+    "aborted": 0,
+    "discarded": 0,
+    "rollbacks": 0
+  },
+  "swap_window_pm250ms": {
+    "count": 146,
+    "errors": 0,
+    "p50_ms": 0.4475116729736328,
+    "p99_ms": 13.032913208007812,
+    "p999_ms": 14.578104019165039,
+    "max_ms": 14.578104019165039,
+    "p99_vs_idle": 8.992268465208094
+  },
+  "nfr1_target_p99_ratio_max": 1.2,
+  "nfr1_met_during_update": false
+}

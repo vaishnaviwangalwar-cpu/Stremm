@@ -1,0 +1,417 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage[hidelinks]{hyperref}
+\input{numbers}
+% Placeholders that must be resolved before submission are set in bold brackets.
+\newcommand{\todo}[1]{\textbf{[#1]}}
+\newcommand{\Stremm}{Stremm}
+
+\begin{document}
+
+\title{Stremm: Validated Model Updates from Data Streams Without Serving Interruption}
+\author{\todo{Author Name(s)}%
+\thanks{\todo{Affiliation and e-mail address.} Manuscript under preparation.}}
+\markboth{IEEE TRANSACTIONS (MANUSCRIPT UNDER PREPARATION)}{Stremm}
+\maketitle
+
+\begin{abstract}
+Deployed machine learning models degrade when the data distribution drifts. The usual remedy,
+offline retraining and redeployment, is slow and can interrupt service. Stream-learning algorithms
+adapt continuously but belong to specific model families, and deployment architectures separate
+learning from serving without a rule for when new data justifies an update. We present
+\Stremm{}, an open-source service layer that wraps any model exposing a small adapter interface.
+A gate decides when to attempt an update. A shadow copy of the serving model trains in a separate
+process. A paired statistical test on held-out labelled data decides whether it replaces the
+serving model through one atomic pointer swap, and a retained copy allows rollback. We evaluate on
+synthetic SEA streams: \numNumRuns{} runs, \numNumSeeds{} seeds, five drift scenarios.
+The validated update initially failed for an incremental learner and recovered slowly for a batch
+learner; two design changes made after this first pilot halved the recovery time after an abrupt
+drift, to about \numRecSLOnset{} items. Detector-triggered blind retraining with the same training window still recovered in about
+\numRecDetOnset{} items, so the validation step costs recovery time, and on this benchmark blind
+retraining was rarely harmful, so the check did not improve accuracy. We therefore claim no accuracy
+benefit; the case for guarded promotion where bad updates are costly remains untested. We report
+the negative results, including that the composite gate did not beat a drift-only gate and that
+request latency on one CPU core rose several-fold during updates. Code is released under
+Apache-2.0.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Concept drift, data streams, MLOps, model deployment, online learning, champion--challenger.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{D}{eployed} models meet data that change. A fraud model sees new tactics, a demand
+model sees a new season, a sensor model sees a new device. The standard response is to collect
+data, retrain, validate, and redeploy. Learning is decoupled from serving, adaptation waits for a
+person or a schedule, and redeployment can interrupt service.
+
+Two bodies of work address parts of this. Stream-learning algorithms adapt models continuously
+under bounded time and memory \cite{vfdt,cvfdt,arf,gama14}, but each belongs to a model family,
+so a team using another family cannot adopt it directly. Deployment architectures for stream
+learning separate learning from serving and manage versions
+\cite{rodrigues,streammlops}, and practitioners routinely compare a candidate with the incumbent
+before promoting it \todo{CITE NEEDED: shadow deployment, canary release, and champion--challenger
+practice in ML systems}. We found no work that gives one model-agnostic protocol answering three
+questions together: which arriving data warrants an update, whether a candidate beats the
+incumbent, and how to install it without disturbing serving.
+
+We make four contributions, scoped to what we can support.
+\begin{itemize}
+\item \textbf{A protocol and open-source implementation.} \Stremm{} combines established mechanisms
+(background learners \cite{cvfdt,arf}, champion--challenger comparison, pointer-swap deployment)
+under one adapter contract. The mechanisms are not new; the combination and its model-agnostic scope
+are the contribution.
+\item \textbf{A gate with a sustained loss signal.} Our first gate, built on a one-shot drift
+detector, could not trigger on a label-rule change; we replace it with a CUSUM over the champion's
+window loss.
+\item \textbf{A guarded promotion test and rollback} on paired per-item losses, with the limits of
+its guarantee stated.
+\item \textbf{An evaluation harness and a pilot study} with negative and mixed results, including two
+design changes made \emph{after} seeing the first results.
+\end{itemize}
+We do not claim higher accuracy than specialised stream learners or than simple retraining.
+
+\section{Related Work}
+\textbf{Stream learners.} Domingos and Hulten induce decision trees from high-speed streams at
+constant per-example cost \cite{vfdt}; Hulten et al.\ keep them current under change by growing
+alternate subtrees \cite{cvfdt}. Ensemble methods weight or replace members as concepts change
+\cite{sea,dwm,ens,lb}, and Adaptive Random Forests train background learners that replace members on
+confirmed drift \cite{arf}. These embed a shadow-copy idea inside one learner; \Stremm{} lifts it into a
+wrapper.
+
+\textbf{Drift detection and change estimation.} ADWIN maintains a variable-length window and shrinks
+it on change \cite{adwin}. Page's CUSUM accumulates evidence of a shift \cite{page54}, and
+likelihood-ratio methods estimate where a change began \cite{basseville93}. Surveys organise adaptation
+mechanisms \cite{gama14,read}.
+
+\textbf{Evaluation.} Prequential evaluation and its variants are the standard way to score stream
+learners \cite{gama13,bifet15}; MOA and River provide experimental frameworks \cite{moa,river}.
+
+\textbf{Production ML.} Sculley et al.\ describe the hidden technical debt of ML systems
+\cite{sculley}. Rodrigues et al.\ and Barry et al.\ propose architectures for deploying stream
+learners \cite{rodrigues,streammlops}; both separate learning from serving, so separation alone is
+not new. Vendor platforms add gradual deployment of model builds \cite{qwak}.
+
+\textbf{Continual learning, test-time adaptation, and statistics.} Continual learning limits
+forgetting during sequential updates \cite{kirkpatrick17}; test-time adaptation adjusts a deployed
+model on unlabelled data \cite{tent21}. We rely on Hoeffding's inequality \cite{hoeffding63} for the
+promotion test; empirical-Bernstein bounds \cite{maurer09} and time-uniform confidence sequences
+\cite{howard21} are tighter or sequentially valid alternatives we do not use. A moving-block
+bootstrap \cite{kunsch89} relaxes independence and is one of our ablations.
+
+\section{Design}
+\begin{figure*}[t]
+\centering
+\resizebox{0.92\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, minimum height=8mm, minimum width=20mm, align=center,
+              font=\footnotesize, inner sep=2pt},
+  champ/.style={box, fill=blue!10},
+  arr/.style={-{Latex[length=2mm]}, thick},
+  lab/.style={font=\scriptsize, fill=white, inner sep=1pt},
+  lane/.style={draw, dashed, rounded corners=3pt, inner sep=3.5mm, gray},
+  lanename/.style={rotate=90, font=\scriptsize, gray}]
+% serving path
+\node[box] (clients) at (-3.4,6.4) {Prediction\\clients};
+\node[box] (enc) at (0,6.4) {Shared\\encoder};
+\node[box] (ptr) at (3.4,6.4) {Serving\\pointer};
+\node[champ] (ch) at (6.8,6.4) {Champion\\$M_c$};
+\node[box] (rb) at (10.2,6.4) {Rollback\\$M_{prev}$};
+% control plane
+\node[box] (src) at (-3.4,3.2) {Data stream};
+\node[box] (ing) at (0,3.2) {Ingestion\\adapter};
+\node[box] (gate) at (3.4,3.2) {Gate\\(D, U, N)};
+\node[box] (bud) at (6.8,3.2) {Budget\\controller};
+\node[box] (val) at (10.2,3.2) {Validator\\(paired test)};
+\node[box] (prom) at (13.6,3.2) {Promoter,\\rollback};
+% learning path and data
+\node[box] (lab) at (-3.4,0) {Delayed\\labels};
+\node[box] (buf) at (0,0) {Buffer $B$,\\delta log};
+\node[box] (trn) at (3.4,0) {Shadow\\trainer};
+\node[box] (sh) at (6.8,0) {Shadow\\model $M_s$};
+\node[box] (hold) at (10.2,0) {Holdout $V$};
+\node[box] (reg) at (13.6,0) {Registry};
+\node[lane, fit=(enc)(ptr)(ch)(rb)] {};
+\node[lane, fit=(ing)(gate)(bud)(val)(prom)] {};
+\node[lane, fit=(buf)(trn)(sh)(hold)(reg)] {};
+\node[lanename] at (-5.3,6.4) {Serving path};
+\node[lanename] at (-5.3,3.2) {Control plane};
+\node[lanename] at (-5.3,0) {Learning, data};
+% flows
+\draw[arr,<->] (clients) -- node[lab]{req/pred} (enc);
+\draw[arr] (enc) -- (ptr);
+\draw[arr] (ptr) -- (ch);
+\draw[arr,dashed] (ch) -- node[lab]{kept} (rb);
+\draw[arr] (src) -- (ing);
+\draw[arr] (ing) -- (gate);
+\draw[arr] (gate) -- node[lab]{trigger} (bud);
+\draw[arr] (ch.south west) -- node[lab,pos=.5]{scores} (gate.north east);
+\draw[arr] (ing) -- node[lab]{windows} (buf);
+\draw[arr] (lab) -- (buf);
+\draw[arr] (bud.south west) -- node[lab,pos=.5]{job} (trn.north east);
+\draw[arr] (buf) -- (trn);
+\draw[arr] (trn) -- (sh);
+\draw[arr] (sh.north east) -- node[lab,pos=.5]{candidate} (val.south west);
+\draw[arr] (hold) -- node[lab]{held-out} (val);
+\draw[arr] (ch.south east) -- node[lab,pos=.5]{losses} (val.north west);
+\draw[arr] (val) -- (prom);
+\draw[arr] (prom.north) -- ++(0,1.7) -| node[lab,pos=.78]{atomic swap} (ptr.south);
+\draw[arr] (prom) -- node[lab]{log} (reg);
+\end{tikzpicture}}
+\caption{\Stremm{} architecture. The champion answers requests throughout; a validated candidate reaches
+the serving path only through one pointer swap. Labels: req/pred = requests and predictions;
+scores = window uncertainty and loss; losses = per-item champion losses used by the validator.}
+\label{fig:arch}
+\end{figure*}
+
+Fig.~\ref{fig:arch} shows the components. We describe the ones that matter for the results.
+
+\subsection{Adapter contract and scope}
+A model is wrapped by an adapter with \texttt{predict}, \texttt{clone}, \texttt{loss}, and at least
+one of \texttt{update} (incremental) and \texttt{fit} (batch). An optional \texttt{fresh} builds an
+untrained copy. The promotion test needs a per-item loss in $[0,R]$, so unbounded losses are clipped
+at $R$. Models too large to clone and retrain are out of scope. Data-type independence is delegated
+to a user-supplied encoder shared by the serving and learning paths; this moves the representation
+problem and does not solve it.
+
+\subsection{Gate}
+The gate scores each window of $W$ items; it estimates whether an update is \emph{worth attempting}
+and does not establish that the data are valuable. The drift signal is $D=\max(D_{\text{feat}},
+D_{\text{loss}})$, where $D_{\text{feat}}$ is the fraction of input features whose ADWIN detector
+\cite{adwin} fires in the window. For the loss, let $\bar\ell_t$ be the champion's mean loss on the
+$n_t$ labelled items of window $t$, and $\mu_0,\sigma_0$ the mean and standard deviation of its loss
+on held-out data:
+\begin{equation}
+\begin{gathered}
+z_t=\frac{\bar\ell_t-\mu_0}{\sigma_0/\sqrt{n_t}},\\
+C_t=\max(0,C_{t-1}+z_t-\kappa),\qquad D_{\text{loss}}=\min(C_t/h,1).
+\end{gathered}
+\label{eq:cusum}
+\end{equation}
+The CUSUM \cite{page54} accumulates evidence over windows and stays high after a real change,
+which a single window cannot provide: for an abrupt drift in our benchmark one 100-item window
+carries only about $2.5$ standard errors of evidence. The uncertainty signal $U$ is the mean
+normalised predictive entropy, and the novelty signal $N$ is the fraction of items farther from a
+reference micro-cluster centre than the $q$-th quantile of the same distance on reference data.
+The composite is $S=w_DD+w_UU+w_NN$, and an update is attempted when $S\ge\tau$ for $k$
+consecutive windows. The loss baseline describes the current champion and is re-seeded from its
+held-out losses whenever the champion changes.
+
+\subsection{Shadow training}
+On a trigger the trainer snapshots the labelled buffer $B$, builds a candidate, and trains it in a
+separate OS process, so the champion is never touched. Two options matter.
+
+\textbf{Candidate initialisation.} By default the candidate is a clone of the champion updated on
+$B$ (batch models are refit on $B$ plus a replay sample). With \texttt{fresh}, an incremental model
+is trained from scratch on $B$.
+
+\textbf{Training window.} By default $B$ is the whole labelled buffer, which at trigger time still
+contains pre-drift items. With the \emph{onset window}, $B$ holds only items since the estimated
+change, minus one window. The onset is the start $\tau$ that maximises the generalised
+likelihood-ratio statistic of the recent $z$ scores \cite{basseville93},
+\begin{equation}
+\hat\tau=\arg\max_\tau \frac{\left(\sum_{i\ge\tau}z_i\right)^2}{t-\tau+1},\quad
+\sum_{i\ge\tau}z_i>0 .
+\label{eq:glr}
+\end{equation}
+Our first estimator, the last time the CUSUM was zero, was misled by a noise excursion before the
+drift and pointed 600 items too early; Eq.~\eqref{eq:glr} replaced it.
+
+Items that arrive while the candidate trains go to a delta log and are replayed before validation.
+
+\subsection{Guarded promotion and rollback}
+The validation set $V$ holds the first $n$ labelled items that arrived after the triggering window
+and the snapshot; it is disjoint from $B$ and the delta log by construction. For each $z_i\in V$ let
+$d_i=\ell(M_c;z_i)-\ell(M_s;z_i)\in[-R,R]$. The one-sided Hoeffding inequality \cite{hoeffding63}
+gives, with probability at least $1-\delta_j$ under independent sampling,
+\begin{equation}
+\epsilon=R\sqrt{\frac{2\ln(1/\delta_j)}{n}},\qquad
+\text{promote only if } \frac{1}{n}\sum_i d_i-\epsilon>0 .
+\label{eq:promote}
+\end{equation}
+Decision $j$ uses $\delta_j=6\delta/(\pi^2j^2)$, so the probability of any harmful promotion over all
+decisions is at most $\delta$ \emph{if} the items were independent. Streams are not independent, so we
+treat this as a design guideline, not a guarantee. Detecting an improvement of $g$ needs
+$n\ge 2R^2\ln(1/\delta_j)/g^2$, which is large: $g=0.05R$ and $\delta=0.05$ give about 2{,}400 items
+for one decision.
+
+A promoted candidate is warmed on recent inputs and installed by one atomic pointer swap. The
+retained champion is then shadow-scored on the next $n_m$ labelled items that arrived after the swap;
+if $\frac1{n_m}\sum(\ell(M_{prev})-\ell(M_{new}))+\epsilon_m<0$ the pointer reverts and the budget
+controller suppresses triggers for $k2^r$ windows after $r$ consecutive failed cycles. Operators can
+freeze updates, force a rollback, or require approval for every promotion. Every trigger, version,
+and decision is written to an append-only registry.
+
+\section{Implementation}
+\Stremm{} is a Python package (3{,}355 lines of source and 2{,}020 lines of tests at the time of writing) with 135
+automated tests, including property tests for the bounded loss, a closed-form check of
+Eq.~\eqref{eq:promote}, a concurrency test in which eight threads make 32{,}000 predictions while the
+pointer is swapped over a hundred times without a mixed-version response, and tests that kill the
+worker process mid-job. Reference wrappers cover scikit-learn (batch-only) and River (incremental).
+The registry is SQLite with triggers that reject updates and deletes. The repository is
+\todo{REPOSITORY URL}; a versioned archive is \todo{ARCHIVE DOI}.
+
+\section{Evaluation}
+\subsection{Setup}
+\textbf{Streams.} SEA streams \cite{sea}: three features uniform on $[0,10]$, label 1 when
+$x_0+x_1\le\theta$ with 10\% label noise; 8{,}000 items. Scenarios: abrupt drift ($\theta$ 8 to 4 at
+item 3{,}000), gradual drift (the new concept mixed in over 1{,}000 items), recurring drift (4 at
+2{,}500, back to 8 at 5{,}000), no drift, and abrupt drift with geometric label delay of mean 100.
+
+\textbf{Systems.} A static model; periodic blind retraining every 1{,}000 items; detector-triggered
+blind retraining (the same drift signal, no validation); the primary competitor, \Stremm{} with a
+drift-only gate; \Stremm{} with the composite gate; and native stream learners from River
+\cite{river}: a Hoeffding tree and a Hoeffding adaptive tree. Two model families are used:
+logistic regression (batch-only) and a Hoeffding tree (incremental). Ablations toggle one component
+each.
+
+\textbf{Metrics.} Prequential accuracy, where each item is scored by the model serving when it
+arrives and its label reaches the system after the scenario's delay; recovery time, the items after
+the drift until the 200-item accuracy regains 95\% of its pre-drift level (only windows entirely
+after the drift count; runs that never recover are censored); jobs, promotions, and training items.
+Intervals are 95\% bootstrap intervals over seeds; paired comparisons use the Wilcoxon signed-rank test
+\cite{wilcoxon45} with Holm correction \cite{holm79} within each family of comparisons.
+
+\textbf{Pilot parameters.} $W=100$, $R=1.5$, $\delta=0.1$, $n=1{,}000$, buffer 800, replay 100,
+$\kappa=1$, $h=5$, $(w_D,w_U,w_N)=(0.4,0.3,0.3)$, $\tau=0.5$, $k=3$. They differ from the design
+defaults because an 8{,}000-item stream cannot supply thousands of validation labels per decision.
+Shadow training is synchronous in the harness, so delays are in stream items and the training time is
+zero by construction; latency is measured separately (Section~\ref{sec:latency}).
+
+\input{tables}
+\subsection{Results: abrupt drift}
+Table~\ref{tab:main} gives the main comparison. For logistic regression the validated update
+(composite gate) recovered after a median of \numRecSL{} items; with the onset window,
+\numRecSLOnset{}. Detector-triggered blind retraining with the same window recovered after
+\numRecDetOnset{} items and reached accuracy \numAccDetOnset{}, against \numAccSLOnset{} for the
+validated version; periodic retraining recovered after \numRecPeriodic{} items. The difference of
+about 1{,}100 items between validated and blind retraining is the time to collect 1{,}000 validation
+labels. \Stremm{} processed far fewer training items than periodic retraining. A native Hoeffding tree
+recovered after \numRecNativeHT{} items; \Stremm{} around a Hoeffding tree recovered after
+\numRecSLHTFreshOnset{} with both design changes (ratio \numRatioOnsetHT{} to the best native
+learner), and never recovered with neither (Table~\ref{tab:variants}).
+
+\subsection{Other scenarios}
+Table~\ref{tab:scenarios} shows accuracy in all scenarios. On gradual drift the onset window made
+little difference. On recurring drift the static model was competitive and the onset variants were
+worse: adapting to a short-lived regime and then having to adapt back, while the monitoring window
+blocks new jobs, costs accuracy. With delayed labels the onset variant for the incremental model was
+worse than without it, because few labelled items follow the estimated onset.
+
+\subsection{Design changes after the first pilot}
+The first pilot showed two failures, and we made two changes (Table~\ref{tab:variants}). First, an
+incremental tree cloned and updated on 800 recent items improved loss by only 0.03 to 0.07, below
+the 0.11 to 0.14 radius of Eq.~\eqref{eq:promote}, so every candidate was rejected; training the
+candidate from scratch (\texttt{fresh}) fixed promotions. Second, the first candidate was usually
+trained on a buffer that was still partly pre-drift and was rejected, so a second full validation
+cycle was needed; the onset window removed this. \emph{These changes were motivated by the pilot
+streams and evaluated on the same seeds, so they are not an out-of-sample result.}
+
+\subsection{Ablations}
+Table~\ref{tab:ablations} reports ablations on abrupt drift. The label-free gate lost
+\numLabelFreeLoss{} accuracy points: with no label, no signal responds to a change of the label rule.
+Promoting without a confidence bound, or with a block-bootstrap test, behaved alike and promoted more
+eagerly than the Hoeffding test, slightly helping after an abrupt drift and hurting on recurring
+drift. Ablation (e) cannot be evaluated with synchronous training.
+
+\subsection{Checks of the design predictions}
+We pre-specified six predictions with thresholds before the experiments.
+\textbf{P1} (recovery within 10\% of the best specialised learner): \emph{refuted}; the ratio is
+\numRatioOnsetHT{} at best.
+\textbf{P2} (gating cuts jobs by at least half with under one point of accuracy loss on a no-drift
+stream): met, but only because the composite gate triggered \numJobsGated{} jobs against
+\numJobsGateOff{} with the gate off; with the gate off the validator rejected every candidate
+(\numPromoGateOff{} promotions), so the gate saved compute and did not protect accuracy.
+\textbf{P3} (the composite gate wastes fewer jobs than drift-only, and $S$ predicts validator
+acceptance with AUC at least 0.70): \emph{refuted}; wasted jobs per run were \numWastedComposite{}
+against \numWastedDriftOnly{}, but the AUC of $S$ for validator acceptance was \numAUCScore{} over
+\numNumTriggersAUC{} triggers, no better than chance.
+\textbf{P4} (p99 latency within 20\% of idle during an update): not met on our hardware
+(Section~\ref{sec:latency}).
+\textbf{P5} (non-incremental model on a non-tabular stream): not tested; the pilot used no
+non-tabular data.
+\textbf{P6} (false-promotion rate near $\delta$): inconclusive; \numFalsePromoRuns{} of 10 no-drift
+runs promoted, and the 95\% upper bound at 10 runs is \numFalsePromoUpper{}.
+
+\subsection{Serving latency}\label{sec:latency}
+We measured request latency with open-loop Poisson arrivals, timed from the scheduled arrival, in
+three phases: idle, ingesting a stationary stream, and an update with a swap
+(Table~\ref{tab:latency}). On one CPU core the p99 was \numIdlePNinetyNine{} ms idle and \numUpdatePNinetyNine{} ms
+during an update, \numUpdateRatio{} times idle. Ingesting a stationary stream alone gave
+\numIngestRatio{} times, and the 250~ms around the swap was no worse than ingest-only, so the cause
+is the control plane (gate scoring, ingestion) sharing the serving process, not training or the swap.
+Shortening the interpreter's thread switch interval reduced absolute latency but not the ratio. No
+request failed in any phase. This is one machine with one core; the numbers will differ on real
+hardware, and the remedy, a serving process separate from the control plane, is not implemented.
+
+\section{Discussion}
+\textbf{What the evidence supports.} \Stremm{} can wrap two model families, detect an abrupt label-rule
+drift, train a candidate in a separate process, and install it atomically without a failed request,
+and every decision is auditable. It does not recover faster or more accurately than detector-triggered
+blind retraining on this benchmark, and for an incremental learner it needed two changes to work at all.
+
+\textbf{Where the guard might matter.} The validation step costs recovery time and bought no accuracy
+here, because blind retraining was rarely harmful on benign synthetic drift. Its value should appear
+where a bad automatic update is costly: label-noise bursts, poisoned data, or regulated settings that
+need approval and an audit trail. We did not test those cases, and we make no claim about them.
+
+\textbf{Threats to validity.} (i) One synthetic benchmark with independent features and one
+concept pair; no real or non-tabular data. (ii) Ten seeds, giving wide intervals; after Holm
+correction most paired differences are not significant. (iii) The two design changes were tuned on
+the pilot streams. (iv) Synchronous training removes training time and the delta-replay path.
+(v) Pilot parameters differ from the design defaults. (vi) Latency was measured on one core.
+(vii) The promotion bound assumes independent data. (viii) Poisoned or adversarial data can pass both
+the gate and the validator, and the framework has no defence against them.
+
+\section{Conclusion}
+We presented \Stremm{}, a model-agnostic protocol and open-source implementation for validated model
+updates without serving interruption, and a pilot study with mixed results. The protocol works
+mechanically, but the validation step slows recovery and, on this benchmark, did not improve
+accuracy. The next steps are a benchmark with harmful candidate updates, real and non-tabular
+streams, a cheaper validation step, and a serving process separate from the control plane.
+
+\appendix[Reproducibility]
+All tables and numbers in this paper are generated by \texttt{paper/make\_tables.py} from the
+per-run records in \texttt{results/pilot/runs.jsonl}. The experiments run with
+\texttt{python -m stremm.evaluation.run --seeds 10} (about 15 minutes on one core), and
+the latency benchmark with \texttt{python benchmarks/swap\_latency.py}. Streams are deterministic
+given a seed. Software versions and hardware: \todo{record at release}.
+
+\begin{thebibliography}{99}
+\bibitem{vfdt} P.~Domingos and G.~Hulten, ``Mining high-speed data streams,'' in \emph{Proc.\ 6th ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and Data Mining}, 2000, pp.~71--80.
+\bibitem{cvfdt} G.~Hulten, L.~Spencer, and P.~Domingos, ``Mining time-changing data streams,'' in \emph{Proc.\ 7th ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and Data Mining}, 2001, pp.~97--106.
+\bibitem{arf} H.~M.~Gomes \emph{et al.}, ``Adaptive random forests for evolving data stream classification,'' \emph{Mach.\ Learn.}, vol.~106, pp.~1469--1495, 2017.
+\bibitem{gama14} J.~Gama, I.~\v{Z}liobait\.{e}, A.~Bifet, M.~Pechenizkiy, and A.~Bouchachia, ``A survey on concept drift adaptation,'' \emph{ACM Comput.\ Surv.}, vol.~46, no.~4, Art.~44, 2014.
+\bibitem{rodrigues} M.~G.~Rodrigues, E.~K.~Viegas, A.~O.~Santin, and F.~Enembreck, ``A MLOps architecture for near real-time distributed stream learning operation deployment,'' \emph{J.\ Netw.\ Comput.\ Appl.}, vol.~238, Art.~104169, 2025.
+\bibitem{streammlops} M.~Barry \emph{et al.}, ``StreamMLOps: Operationalizing online learning for big data streaming \& real-time applications,'' in \emph{Proc.\ 39th IEEE Int.\ Conf.\ Data Engineering (ICDE)}, 2023, pp.~3508--3521.
+\bibitem{sea} W.~N.~Street and Y.~Kim, ``A streaming ensemble algorithm (SEA) for large-scale classification,'' in \emph{Proc.\ 7th ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and Data Mining}, 2001, pp.~377--382.
+\bibitem{dwm} J.~Z.~Kolter and M.~A.~Maloof, ``Dynamic weighted majority: An ensemble method for drifting concepts,'' \emph{J.\ Mach.\ Learn.\ Res.}, vol.~8, pp.~2755--2790, 2007.
+\bibitem{ens} A.~Bifet, G.~Holmes, B.~Pfahringer, R.~Kirkby, and R.~Gavald\`a, ``New ensemble methods for evolving data streams,'' in \emph{Proc.\ 15th ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and Data Mining}, 2009, pp.~139--148.
+\bibitem{lb} A.~Bifet, G.~Holmes, and B.~Pfahringer, ``Leveraging bagging for evolving data streams,'' in \emph{Proc.\ ECML PKDD}, 2010, pp.~135--150.
+\bibitem{adwin} A.~Bifet and R.~Gavald\`a, ``Learning from time-changing data with adaptive windowing,'' in \emph{Proc.\ 2007 SIAM Int.\ Conf.\ Data Mining}, 2007, pp.~443--448.
+\bibitem{page54} E.~S.~Page, ``Continuous inspection schemes,'' \emph{Biometrika}, vol.~41, no.~1/2, pp.~100--115, 1954. \todo{verify}
+\bibitem{basseville93} M.~Basseville and I.~V.~Nikiforov, \emph{Detection of Abrupt Changes: Theory and Application}. Englewood Cliffs, NJ, USA: Prentice-Hall, 1993. \todo{verify}
+\bibitem{read} J.~Read and I.~\v{Z}liobait\.{e}, ``Supervised learning from data streams: An overview and update,'' \emph{ACM Comput.\ Surv.}, vol.~57, no.~12, Art.~307, 2025.
+\bibitem{gama13} J.~Gama, R.~Sebasti\~{a}o, and P.~P.~Rodrigues, ``On evaluating stream learning algorithms,'' \emph{Mach.\ Learn.}, vol.~90, pp.~317--346, 2013.
+\bibitem{bifet15} A.~Bifet, G.~Holmes, and B.~Pfahringer, ``Efficient online evaluation of big data stream classifiers,'' in \emph{Proc.\ 21st ACM SIGKDD Int.\ Conf.\ Knowledge Discovery and Data Mining}, 2015, pp.~59--68.
+\bibitem{moa} A.~Bifet, G.~Holmes, R.~Kirkby, and B.~Pfahringer, ``MOA: Massive online analysis,'' \emph{J.\ Mach.\ Learn.\ Res.}, vol.~11, pp.~1601--1604, 2010. \todo{verify author list}
+\bibitem{river} online-ml, ``River: Online machine learning in Python,'' GitHub repository. [Online]. Available: \url{https://github.com/online-ml/river}
+\bibitem{sculley} D.~Sculley \emph{et al.}, ``Hidden technical debt in machine learning systems,'' in \emph{Advances in Neural Information Processing Systems}, vol.~28, 2015, pp.~2503--2511.
+\bibitem{qwak} Qwak, ``What is Qwak?'' Qwak documentation. [Online]. Available: \url{https://docs.qwak.com/}
+\bibitem{kirkpatrick17} J.~Kirkpatrick \emph{et al.}, ``Overcoming catastrophic forgetting in neural networks,'' \emph{Proc.\ Natl.\ Acad.\ Sci.\ USA}, vol.~114, no.~13, pp.~3521--3526, 2017. \todo{verify}
+\bibitem{tent21} D.~Wang, E.~Shelhamer, S.~Liu, B.~Olshausen, and T.~Darrell, ``Tent: Fully test-time adaptation by entropy minimization,'' in \emph{Proc.\ Int.\ Conf.\ Learning Representations}, 2021. \todo{verify}
+\bibitem{hoeffding63} W.~Hoeffding, ``Probability inequalities for sums of bounded random variables,'' \emph{J.\ Amer.\ Statist.\ Assoc.}, vol.~58, no.~301, pp.~13--30, 1963. \todo{verify}
+\bibitem{maurer09} A.~Maurer and M.~Pontil, ``Empirical Bernstein bounds and sample variance penalization,'' in \emph{Proc.\ 22nd Annu.\ Conf.\ Learning Theory}, 2009. \todo{verify}
+\bibitem{howard21} S.~R.~Howard, A.~Ramdas, J.~McAuliffe, and J.~Sekhon, ``Time-uniform, nonparametric, nonasymptotic confidence sequences,'' \emph{Ann.\ Statist.}, vol.~49, no.~2, pp.~1055--1080, 2021. \todo{verify}
+\bibitem{kunsch89} H.~R.~K\"unsch, ``The jackknife and the bootstrap for general stationary observations,'' \emph{Ann.\ Statist.}, vol.~17, no.~3, pp.~1217--1241, 1989. \todo{verify}
+\bibitem{wilcoxon45} F.~Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bulletin}, vol.~1, no.~6, pp.~80--83, 1945. \todo{verify}
+\bibitem{holm79} S.~Holm, ``A simple sequentially rejective multiple test procedure,'' \emph{Scand.\ J.\ Statist.}, vol.~6, no.~2, pp.~65--70, 1979. \todo{verify}
+\end{thebibliography}
+\end{document}
