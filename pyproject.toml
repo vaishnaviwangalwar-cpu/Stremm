@@ -29,8 +29,10 @@ dependencies = [
   "uvicorn>=0.29",
 ]
 
-[project.urls]
-Repository = "https://github.com/[ORGANISATION]/stremm"
+[project.urls][project.urls]
+Repository = "https://github.com/vaishnaviwangalwar-cpu/Stremm"
+Homepage = "https://github.com/vaishnaviwangalwar-cpu/Stremm"
+Issues = "https://github.com/vaishnaviwangalwar-cpu/Stremm/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27", "hypothesis>=6.100", "ruff>=0.4"]
