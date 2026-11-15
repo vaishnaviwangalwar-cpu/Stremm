@@ -29,7 +29,7 @@ dependencies = [
   "uvicorn>=0.29",
 ]
 
-[project.urls][project.urls]
+[project.urls]
 Repository = "https://github.com/vaishnaviwangalwar-cpu/Stremm"
 Homepage = "https://github.com/vaishnaviwangalwar-cpu/Stremm"
 Issues = "https://github.com/vaishnaviwangalwar-cpu/Stremm/issues"
