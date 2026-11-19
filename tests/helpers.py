@@ -55,6 +55,17 @@ def force_trigger(runtime, pointer, train, n_before=300):
 
 
 
+def frozen_clock():
+    """A clock that never advances.
+
+    The runtime discards a trained candidate when validation labels take longer than A_max of
+    wall-clock time to arrive (floor 1 s). On a slow or shared machine that happens by chance,
+    so tests that expect a promotion must not depend on real time. Tests of the A_max rule
+    itself pass their own clock.
+    """
+    return 0.0
+
+
 def build(kind="sklearn", clock=None, **overrides):
     """Champion trained on SEA concept theta=8, gate watching the loss for a drift."""
     params = dict(window_size=100, loss_bound=1.5, buffer_cap=800, min_train_items=200,
@@ -75,7 +86,7 @@ def build(kind="sklearn", clock=None, **overrides):
     gate = Gate(cfg, reference, n_features=3)  # default weights, tau, k; loss baseline seeded
     holdout = list(sea_stream(1000, [(0, 8.0)], seed=7))
     gate.seed_loss_baseline([model.loss(x, y) for x, y in holdout])
-    runtime = Runtime(pointer, registry, cfg, gate, clock=clock or time.monotonic)
+    runtime = Runtime(pointer, registry, cfg, gate, clock=clock or frozen_clock)
     return runtime, pointer, registry, model
 
 
