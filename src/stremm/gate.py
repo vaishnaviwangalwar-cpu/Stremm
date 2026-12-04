@@ -39,6 +39,7 @@ from typing import Any
 
 import numpy as np
 from river.drift import ADWIN
+from scipy.spatial.distance import cdist
 from sklearn.cluster import KMeans
 
 from .adapter import clip_loss, supports_uncertainty
@@ -65,7 +66,9 @@ class LossMonitor:
         if len(losses) < 2:
             raise ValueError("need at least two baseline losses")
         arr = np.asarray(losses, dtype=float)
-        floor = self.cfg.loss_std_floor_fraction * self.cfg.loss_bound
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("baseline losses must be finite")
+        floor = max(self.cfg.loss_std_floor_fraction * self.cfg.loss_bound, 1e-12)
         self.mean = float(arr.mean())
         self.std = max(float(arr.std(ddof=1)), floor)
         self._warm, self._warm_windows = [], 0
@@ -92,6 +95,10 @@ class NoveltyReference:
     """Reference summary for the novelty signal."""
 
     def __init__(self, n_clusters: int = 8, q: float = 0.95, seed: int = 0) -> None:
+        if n_clusters < 1:
+            raise ValueError("n_clusters must be at least 1")
+        if not 0.0 <= q <= 1.0:
+            raise ValueError("q must lie in [0, 1]")
         self.n_clusters = n_clusters
         self.q = q
         self.seed = seed
@@ -100,6 +107,10 @@ class NoveltyReference:
 
     def fit(self, X: Sequence[Sequence[float]]) -> NoveltyReference:
         arr = np.asarray(X, dtype=float)
+        if arr.ndim != 2 or arr.shape[0] < 1 or arr.shape[1] < 1:
+            raise ValueError("reference data must be a non-empty 2-D array")
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("reference data must be finite")
         k = min(self.n_clusters, len(arr))
         km = KMeans(n_clusters=k, n_init=3, random_state=self.seed).fit(arr)
         self.centres = km.cluster_centers_
@@ -108,13 +119,18 @@ class NoveltyReference:
 
     def _nearest(self, arr: np.ndarray) -> np.ndarray:
         assert self.centres is not None
-        dist = np.linalg.norm(arr[:, None, :] - self.centres[None, :, :], axis=2)
-        return dist.min(axis=1)
+        return cdist(arr, self.centres).min(axis=1)
 
     def fraction_novel(self, X: Sequence[Sequence[float]]) -> float:
         if self.centres is None or self.threshold is None:
             raise RuntimeError("fit the novelty reference first")
+        if len(X) == 0:
+            return 0.0
         arr = np.asarray(X, dtype=float)
+        if arr.ndim != 2 or arr.shape[1] != self.centres.shape[1]:
+            raise ValueError(
+                f"expected 2-D array with {self.centres.shape[1]} features, got shape {arr.shape}"
+            )
         return float(np.mean(self._nearest(arr) > self.threshold))
 
 
@@ -166,6 +182,8 @@ class Gate:
         n_features: int,
         use_loss: bool = True,
     ) -> None:
+        if n_features < 1:
+            raise ValueError("n_features must be at least 1")
         self.cfg = cfg
         self.reference = reference
         self.n_features = n_features
@@ -201,6 +219,8 @@ class Gate:
     def _feature_drift(self, items: Sequence[Item]) -> float:
         fired = [False] * self.n_features
         for it in items:
+            if len(it.x) != self.n_features:
+                raise ValueError(f"expected {self.n_features} features, got {len(it.x)}")
             for j, v in enumerate(it.x):
                 det = self._feature_detectors[j]
                 det.update(float(v))
@@ -222,14 +242,21 @@ class Gate:
 
     @staticmethod
     def _uncertainty(items: Sequence[Item], model: Any) -> float | None:
-        if not supports_uncertainty(model):
+        if not supports_uncertainty(model) or not items:
             return None
-        return float(np.mean([model.uncertainty(it.x) for it in items]))
+        vals: list[float] = []
+        for it in items:
+            u = float(model.uncertainty(it.x))
+            if math.isfinite(u):
+                vals.append(min(max(u, 0.0), 1.0))
+        return float(np.mean(vals)) if vals else None
 
     def score(self, items: Sequence[Item], model: Any) -> GateScore:
+        if not items:
+            raise ValueError("cannot score an empty window")
         d_feat = self._feature_drift(items)
         d_loss, z, status = self._loss_drift(items, model)
-        if status == "ok" and items and z is not None:
+        if status == "ok" and z is not None:
             self._z_history.append((items[0].seq, z))
             # estimate when the excess began, but only while there is evidence of one
             self._onset_seq = glr_onset(self._z_history) if self._loss.cusum > 0.0 else None
@@ -239,8 +266,11 @@ class Gate:
         wD, wU, wN = self.cfg.weights
         if U is None:
             total = wD + wN
-            wD, wU, wN = wD / total, 0.0, wN / total
-            S = wD * D + wN * N
+            if total > 0.0:
+                wD, wU, wN = wD / total, 0.0, wN / total
+                S = wD * D + wN * N
+            else:
+                wD, wU, wN, S = 0.0, 0.0, 0.0, 0.0
         else:
             S = wD * D + wU * U + wN * N
         self._counter = self._counter + 1 if S >= self.cfg.tau else 0

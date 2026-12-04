@@ -120,3 +120,17 @@ def test_success_resets_the_cooldown_exponent():
     assert b.failures == 0
     b.on_rollback(120)
     assert b.suppress_until == 120 + 3 * 2
+
+
+def test_ingestion_validates_duplicate_ids_and_targets():
+    ing = make(buffer_cap=20)
+    ing.add(Item(id="a", x=[1.0]))
+    with pytest.raises(ValueError):
+        ing.add(Item(id="a", x=[2.0]))
+    with pytest.raises(ValueError):
+        ing.begin_collection(0)
+    with pytest.raises(ValueError):
+        ReplayReservoir(-1)
+    empty = ReplayReservoir(0)
+    empty.add(Item(id=1, x=[0.0], y=0))
+    assert len(empty) == 0

@@ -171,3 +171,44 @@ def test_baseline_follows_the_champion(reference, model):
     fresh.on_model_change([weak.loss(x, y) for x, y in hold])
     assert fresh.score(ws[0], weak).counter == 0
     assert max(fresh.score(w, weak).D_loss for w in ws[:15]) < 0.5
+
+
+def test_gate_and_novelty_edge_cases(reference):
+    # weights=(0, 1, 0) without an uncertainty method must not ZeroDivisionError
+    gate = Gate(Config(weights=(0.0, 1.0, 0.0)), reference, n_features=3, use_loss=False)
+    s = gate.score(far_window(5), NoUncertainty())
+    assert s.S == 0.0 and s.weights_used == (0.0, 0.0, 0.0)
+
+    # non-finite uncertainty is ignored/clamped cleanly instead of poisoning S with NaN
+    class WeirdUncertainty:
+        def loss(self, x, y): return 0.0
+        def uncertainty(self, x): return float("nan")
+
+    gate2 = Gate(Config(), reference, n_features=3, use_loss=False)
+    s2 = gate2.score(far_window(5), WeirdUncertainty())
+    assert np.isfinite(s2.S) and s2.U is None
+
+    # feature dimension mismatch, empty window, and invalid n_features are rejected
+    with pytest.raises(ValueError):
+        Gate(Config(), reference, n_features=0)
+    with pytest.raises(ValueError):
+        gate2.score([], NoUncertainty())
+    with pytest.raises(ValueError):
+        gate2.score([Item(id=0, x=[1.0, 2.0])], NoUncertainty())
+
+    # NoveltyReference validation and empty fraction_novel
+    assert reference.fraction_novel([]) == 0.0
+    with pytest.raises(ValueError):
+        NoveltyReference(n_clusters=0)
+    with pytest.raises(ValueError):
+        NoveltyReference().fit([])
+    with pytest.raises(ValueError):
+        reference.fraction_novel([[1.0, 2.0]])
+
+    # LossMonitor handles zero variance baseline even with floor=0
+    mon = LossMonitor(Config(loss_std_floor_fraction=0.0, loss_min_labelled=2))
+    mon.seed([0.5, 0.5, 0.5])
+    d, z, status = mon.update([0.5, 0.5])
+    assert status == "ok" and z == 0.0 and d == 0.0
+    with pytest.raises(ValueError):
+        mon.seed([0.5, float("nan")])

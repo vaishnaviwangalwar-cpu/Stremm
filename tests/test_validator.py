@@ -129,3 +129,22 @@ def test_decision_is_logged():
     p = event["payload"]
     assert event["candidate_version"] == "shadow-1" and p["promote"] is True
     assert {"mean_difference", "radius", "n", "delta_j", "n_min_for_g", "test"} <= p.keys()
+
+
+def test_config_and_validator_reject_invalid_bounds():
+    from stremm import BlockBootstrapTest, MeanOnlyTest, PairedHoeffdingTest
+
+    for kwargs in (
+        {"validation_size": 0},
+        {"min_train_items": 0},
+        {"g_fraction": 0.0},
+        {"window_size": 0},
+        {"buffer_cap": 50, "window_size": 100},
+        {"q": 1.5},
+        {"replay_size": -1},
+    ):
+        with pytest.raises(ValueError):
+            Config(**kwargs)
+    for test in (PairedHoeffdingTest(), MeanOnlyTest(), BlockBootstrapTest()):
+        with pytest.raises(ValueError):
+            test.decide([], 1.0, 0.05)
