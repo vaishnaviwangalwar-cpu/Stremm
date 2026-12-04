@@ -203,6 +203,47 @@ def test_force_rollback_without_a_retained_model_is_refused():
     with pytest.raises(RuntimeError):
         rt.force_rollback()
     assert pointer.current().version == "v1"
+    assert registry.count("control_action") == 0
+
+
+def test_force_rollback_discards_stale_pending_approval():
+    rt, pointer, registry = build_stub(champion_label=1, rollback_window=0, require_approval=True)
+    feed_labelled(rt, 30, 0)
+    promote_stub(rt, pointer, candidate_label=1, version="shadow-1")
+    assert pointer.current().version == "shadow-1"
+    # simulate a second candidate waiting for approval on top of shadow-1
+    from concurrent.futures import Future
+
+    from stremm import BoundedAdapter, ValidationResult
+    from stremm.runtime import Job, Pending
+
+    cand2 = BoundedAdapter(LabelAdapter(0), rt.cfg.loss_bound)
+    job2 = Job("shadow-2", "shadow-1", cand2, [], [], Future(), 0, phase="pending_approval")
+    rt._job = job2
+    rt._pending = Pending(job2, ValidationResult(2, 100, 0.05, 0.5, 0.1, 0.1, True), {}, [])
+    rt.force_rollback()
+    assert pointer.current().version == "v1"
+    assert rt.pending_approval is None and not rt.job_active
+    discarded = [e["payload"]["reason"] for e in registry.events("candidate_discarded")]
+    assert "champion_changed" in discarded
+
+
+def test_stale_in_flight_job_is_discarded_when_champion_changes():
+    rt, pointer, registry, train = build_slow(seconds=0.3, rollback_window=0)
+    try:
+        promote_stub(rt, pointer, candidate_label=1, version="v2")
+        start = force_trigger(rt, pointer, train)
+        rt.force_rollback()  # champion reverts from v2 to v1 while job is in flight
+        assert pointer.current().version == "v1"
+        for i, (x, y) in enumerate(train[start:start + 60], start=start):
+            rt.feed(Item(id=i, x=x, y=None))
+            rt.attach_label(i, y)
+        rt.wait_idle(timeout=60)
+        assert pointer.current().version == "v1"
+        discarded = [e["payload"]["reason"] for e in registry.events("candidate_discarded")]
+        assert "champion_changed" in discarded
+    finally:
+        rt.shutdown()
 
 
 def test_approval_gate_holds_a_validated_candidate_until_an_operator_decides(made):

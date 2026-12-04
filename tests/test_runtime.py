@@ -44,6 +44,7 @@ def test_drift_triggers_shadow_training_and_a_validated_promotion(made):
                 seen.add(predictor.predict(probe).model_version)
             except Exception as exc:  # noqa: BLE001
                 errors.append(repr(exc))
+            time.sleep(0.001)  # pace serving so the tight loop does not starve the GIL on CI
 
     thread = threading.Thread(target=serve)
     thread.start()
@@ -155,7 +156,7 @@ def test_a_dead_worker_aborts_the_job_but_serving_continues():
         while not rt.trainer.worker_pids and time.monotonic() < deadline:
             time.sleep(0.05)
         (pid,) = rt.trainer.worker_pids
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
         while rt.job_active and time.monotonic() < deadline + 40:
             assert predictor.predict([0.0]).model_version == "v1"  # serving never waits
             rt.poll()
