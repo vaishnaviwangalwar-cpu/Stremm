@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import re
 import sqlite3
 import threading
 import time
@@ -35,6 +36,15 @@ EVENT_TYPES = frozenset(
         "control_action",
     }
 )
+
+_SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _validate_version(version: str) -> str:
+    if not version or version in (".", "..") or not _SAFE_VERSION_RE.match(version):
+        raise ValueError(f"invalid artefact version: {version!r}")
+    return version
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -127,6 +137,12 @@ class Registry:
         with self._lock:
             self._db.close()
 
+    def __enter__(self) -> Registry:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
 
 class ArtifactStore:
     """Content-hashed model snapshots, recorded in the registry as ``model_registered``."""
@@ -136,29 +152,44 @@ class ArtifactStore:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.registry = registry
 
+    def _safe_path(self, filename: str) -> Path:
+        root = self.directory.resolve()
+        path = (root / filename).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"artefact path escapes store directory: {filename!r}")
+        return path
+
     def save(self, version: str, model: Any, extra: dict[str, Any] | None = None) -> str:
+        _validate_version(version)
         blob = pickle.dumps(model, protocol=pickle.HIGHEST_PROTOCOL)
         digest = hashlib.sha256(blob).hexdigest()
-        path = self.directory / f"{version}-{digest[:12]}.pkl"
+        path = self._safe_path(f"{version}-{digest[:12]}.pkl")
         path.write_bytes(blob)
         payload = {"sha256": digest, "path": str(path), **(extra or {})}
         self.registry.record("model_registered", payload, champion_version=version)
         return digest
 
     def load(self, version: str) -> Any:
-        matches = sorted(self.directory.glob(f"{version}-*.pkl"))
-        if not matches:
-            raise FileNotFoundError(f"no artefact for version {version!r}")
-        blob = matches[-1].read_bytes()
-        recorded = next(
-            (
-                e["payload"]["sha256"]
-                for e in self.registry.events("model_registered")
-                if e["champion_version"] == version and e["payload"].get("path") == str(matches[-1])
-            ),
-            None,
-        )
-        if recorded is not None and hashlib.sha256(blob).hexdigest() != recorded:
+        _validate_version(version)
+        events = [
+            e
+            for e in self.registry.events("model_registered")
+            if e["champion_version"] == version and "sha256" in e["payload"]
+        ]
+        if not events:
+            raise FileNotFoundError(f"no registered artefact for version {version!r}")
+        latest = events[-1]["payload"]
+        recorded = str(latest["sha256"])
+        expected_name = f"{version}-{recorded[:12]}.pkl"
+        path = self._safe_path(expected_name)
+        if not path.exists() and "path" in latest:
+            fallback = self._safe_path(Path(str(latest["path"])).name)
+            if fallback.exists():
+                path = fallback
+        if not path.exists():
+            raise FileNotFoundError(f"no artefact file for version {version!r}")
+        blob = path.read_bytes()
+        if hashlib.sha256(blob).hexdigest() != recorded:
             raise ValueError(f"artefact for {version!r} fails its recorded hash")
         return pickle.loads(blob)  # noqa: S301 - trusted registry directory only
 

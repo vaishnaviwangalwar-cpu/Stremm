@@ -17,11 +17,15 @@ import numpy as np
 from sklearn.base import clone as sk_clone
 from sklearn.exceptions import NotFittedError
 
+from ..adapter import AdapterContractError
+
 _EPS = 1e-12
 
 
 class SklearnBatchAdapter:
     def __init__(self, estimator: Any) -> None:
+        if not callable(getattr(estimator, "predict_proba", None)):
+            raise AdapterContractError("estimator must implement predict_proba")
         self.estimator = estimator
 
     # -- training -------------------------------------------------------------------
@@ -29,6 +33,8 @@ class SklearnBatchAdapter:
         if not buffer:
             raise ValueError("buffer must not be empty")
         X = np.asarray([np.asarray(x, dtype=float) for x, _ in buffer])
+        if X.ndim != 2 or X.shape[1] < 1 or not np.all(np.isfinite(X)):
+            raise ValueError("features must form a finite non-empty 2-D array")
         y = np.asarray([y for _, y in buffer])
         self.estimator.fit(X, y)
 
@@ -46,7 +52,8 @@ class SklearnBatchAdapter:
     def predict(self, x: Any) -> Any:
         self._check_fitted()
         row = np.asarray(x, dtype=float).reshape(1, -1)
-        return self.estimator.predict(row)[0].item()
+        val = self.estimator.predict(row)[0]
+        return val.item() if hasattr(val, "item") else val
 
     def loss(self, x: Any, y: Any) -> float:
         """Log loss; probability of an unseen class is zero, giving a large (later clipped) loss."""
