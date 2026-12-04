@@ -84,3 +84,22 @@ def test_bounded_adapter_keeps_optional_methods_truthful(sklearn_adapter, river_
     clone = b_fit.clone()
     assert isinstance(clone, BoundedAdapter) and clone.upper == 1.0
     assert math.isfinite(clone.loss([0.1, 0.2, 0.3], 1))
+
+
+def test_wrapper_input_validation(data):
+    from river import tree
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.svm import LinearSVC
+
+    from stremm.wrappers import RiverAdapter, SklearnBatchAdapter
+
+    with pytest.raises(AdapterContractError):
+        SklearnBatchAdapter(LinearSVC())
+
+    sk = SklearnBatchAdapter(LogisticRegression())
+    with pytest.raises(ValueError):
+        sk.fit([([1.0, float("nan"), 0.0], 1)])
+
+    r = RiverAdapter(tree.HoeffdingTreeClassifier())
+    r.update([({"f0": x[0], "f1": x[1], "f2": x[2]}, y) for x, y in data[:20]])
+    assert r.predict({"f0": 0.1, "f1": 0.2, "f2": 0.3}) in (0, 1)

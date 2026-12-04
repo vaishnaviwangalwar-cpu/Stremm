@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 _EPS = 1e-12
 
 
-def _as_dict(x: Any) -> dict[int, float]:
+def _as_dict(x: Any) -> dict[Any, float]:
+    if isinstance(x, Mapping):
+        return {k: float(v) for k, v in x.items()}
     return {i: float(v) for i, v in enumerate(x)}
 
 

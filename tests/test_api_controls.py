@@ -63,3 +63,19 @@ def test_prediction_and_status_stay_open_without_a_key():
     c, *_ = client()
     assert c.get("/status").status_code == 200
     assert c.post("/predict", json={"x": [1.0, 2.0, 3.0]}).json()["model_version"] == "v1"
+
+
+def test_non_ascii_operator_key_returns_403_and_invalid_predict_returns_422(sklearn_adapter):
+    from stremm import IdentityEncoder, ServedModel, ServingPointer
+
+    # Non-ASCII configured key with ASCII header used to crash hmac.compare_digest(str, str)
+    c_non_ascii, rt_na, *_ = client(operator_key="caf\xe9")
+    resp = c_non_ascii.post("/control/freeze", json={"frozen": True},
+                            headers={"X-Operator-Key": "wrong"})
+    assert resp.status_code == 403 and not rt_na.frozen
+
+    app = create_app(ServingPointer(ServedModel("v1", sklearn_adapter, IdentityEncoder())))
+    api = TestClient(app)
+    assert api.post("/predict", json={"x": []}).status_code == 422
+    assert api.post("/predict", json={"x": ["nan", 1.0, 2.0]}).status_code == 422
+    assert api.post("/predict", json={"x": [1.0, 2.0]}).status_code == 422  # wrong feature count

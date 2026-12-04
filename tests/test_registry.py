@@ -76,3 +76,27 @@ def test_config_hash_is_stable_and_sensitive():
         Config(weights=(0.5, 0.5, 0.5))
     with pytest.raises(ValueError):
         Config(delta=0.0)
+
+
+def test_artifact_store_rejects_traversal_and_unregistered_or_tampered_files(
+    tmp_path, sklearn_adapter
+):
+    with Registry(tmp_path / "reg.db") as reg:
+        store = ArtifactStore(tmp_path / "artifacts", reg)
+        for bad in ("", ".", "..", "../escape", "v1/sub", "v*"):
+            with pytest.raises(ValueError):
+                store.save(bad, sklearn_adapter)
+            with pytest.raises(ValueError):
+                store.load(bad)
+
+        # unregistered .pkl file in the store directory must never be unpickled
+        (tmp_path / "artifacts" / "rogue-deadbeef0000.pkl").write_bytes(b"not-a-pickle")
+        with pytest.raises(FileNotFoundError):
+            store.load("rogue")
+
+        # tampered artefact fails hash verification
+        digest = store.save("v1", sklearn_adapter)
+        art_path = tmp_path / "artifacts" / f"v1-{digest[:12]}.pkl"
+        art_path.write_bytes(b"corrupted")
+        with pytest.raises(ValueError):
+            store.load("v1")
