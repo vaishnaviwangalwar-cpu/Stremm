@@ -16,6 +16,7 @@ evaluation (prediction P6).
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from collections.abc import Sequence
@@ -33,6 +34,8 @@ class ValidationSetError(ValueError):
 
 
 def hoeffding_radius(loss_bound: float, n: int, delta: float) -> float:
+    if loss_bound <= 0:
+        raise ValueError("loss_bound must be positive")
     if n < 1:
         raise ValueError("n must be at least 1")
     if not 0.0 < delta < 1.0:
@@ -49,6 +52,10 @@ def delta_for_decision(delta: float, j: int) -> float:
 
 def minimum_validation_size(loss_bound: float, g: float, delta_j: float) -> int:
     """Smallest n with epsilon <= g, i.e. the smallest improvement the test can detect."""
+    if loss_bound <= 0 or g <= 0:
+        raise ValueError("loss_bound and g must be positive")
+    if not 0.0 < delta_j < 1.0:
+        raise ValueError("delta_j must lie in (0, 1)")
     return math.ceil(2.0 * loss_bound**2 * math.log(1.0 / delta_j) / g**2)
 
 
@@ -105,6 +112,8 @@ class PairedHoeffdingTest:
         self, differences: Sequence[float], loss_bound: float, delta_j: float
     ) -> tuple[float, float, bool]:
         n = len(differences)
+        if n == 0:
+            raise ValueError("differences must not be empty")
         mean = sum(differences) / n
         radius = hoeffding_radius(loss_bound, n, delta_j)
         return mean, radius, (mean - radius) > 0.0
@@ -118,7 +127,10 @@ class MeanOnlyTest:
     def decide(
         self, differences: Sequence[float], loss_bound: float, delta_j: float
     ) -> tuple[float, float, bool]:
-        mean = sum(differences) / len(differences)
+        n = len(differences)
+        if n == 0:
+            raise ValueError("differences must not be empty")
+        mean = sum(differences) / n
         return mean, 0.0, mean > 0.0
 
 
@@ -134,6 +146,10 @@ class BlockBootstrapTest:
     name = "block_bootstrap"
 
     def __init__(self, resamples: int = 400, block: int | None = None, seed: int = 0) -> None:
+        if resamples < 1:
+            raise ValueError("resamples must be at least 1")
+        if block is not None and block < 1:
+            raise ValueError("block must be at least 1")
         self.resamples = resamples
         self.block = block
         self.seed = seed
@@ -142,17 +158,20 @@ class BlockBootstrapTest:
         self, differences: Sequence[float], loss_bound: float, delta_j: float
     ) -> tuple[float, float, bool]:
         n = len(differences)
+        if n == 0:
+            raise ValueError("differences must not be empty")
         mean = sum(differences) / n
-        b = self.block or max(1, round(n ** (1 / 3)))
+        b = min(n, self.block) if self.block is not None else max(1, min(n, round(n ** (1 / 3))))
         rng = random.Random(self.seed + n)
         starts = n - b + 1
         per_resample = -(-n // b)
+        prefix = [0.0, *itertools.accumulate(differences)]
         means = []
         for _ in range(self.resamples):
             total, count = 0.0, 0
             for _ in range(per_resample):
                 s = rng.randrange(starts)
-                total += sum(differences[s:s + b])
+                total += prefix[s + b] - prefix[s]
                 count += b
             means.append(total / count)
         means.sort()

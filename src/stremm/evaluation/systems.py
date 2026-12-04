@@ -214,20 +214,21 @@ class _RetrainBase(System):
             if item is not None:
                 self.reservoir.add(item)
 
-    def _retrain(self, since_seq: int | None = None) -> None:
+    def _retrain(self, since_seq: int | None = None) -> bool:
         batch = self.ing.snapshot_labelled()
         if since_seq is not None:
             recent = self.ing.snapshot_labelled(since_seq=since_seq)
             if len(recent) >= self.cfg.min_train_items:
                 batch = recent
         if len(batch) < self.cfg.min_train_items:
-            return
+            return False
         cand = self.model.fresh() if self.fresh else self.model.clone()
         replay = self.reservoir.sample({b.id for b in batch})
         out = run_job("train", cand, batch, replay, (), ())
         self.train_items += len(batch) + (0 if supports_update(cand) else len(replay))
         self.model = out.candidate
         self.retrains += 1
+        return True
 
     def summary(self) -> dict[str, Any]:
         return {"promotions": self.retrains, "triggers": self.retrains, "rejections": 0,
@@ -273,9 +274,9 @@ class DetectorRetrainSystem(_RetrainBase):
         if score.triggered and self._windows >= self._quiet_until:
             since = (score.onset_seq - self.cfg.window_size
                      if self.onset and score.onset_seq is not None else None)
-            self._retrain(since)
-            self.gate.on_model_change(None)
-            self._quiet_until = self._windows + self.cooldown
+            if self._retrain(since):
+                self.gate.on_model_change(None)
+                self._quiet_until = self._windows + self.cooldown
 
 
 def build_system(name: str, seed: int) -> System:

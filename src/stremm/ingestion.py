@@ -34,6 +34,8 @@ class ReplayReservoir:
     """Uniform reservoir of labelled items, used as replay data for fit-only models."""
 
     def __init__(self, size: int, seed: int = 0) -> None:
+        if size < 0:
+            raise ValueError("size must be non-negative")
         self.size = size
         self._items: list[Item] = []
         self._seen = 0
@@ -41,6 +43,8 @@ class ReplayReservoir:
 
     def add(self, item: Item) -> None:
         self._seen += 1
+        if self.size == 0:
+            return
         if len(self._items) < self.size:
             self._items.append(item)
             return
@@ -81,6 +85,8 @@ class Ingestion:
     # -- items ----------------------------------------------------------------------
     def add(self, item: Item) -> list[Item] | None:
         """Add an item; return the completed window when one fills."""
+        if item.id in self._buffer:
+            raise ValueError(f"duplicate item id in buffer: {item.id!r}")
         item.seq = self._seq
         self._seq += 1
         self._buffer[item.id] = item
@@ -146,6 +152,8 @@ class Ingestion:
     def begin_collection(self, v_target: int) -> None:
         if self._mode != "idle":
             raise RuntimeError("a collection is already in progress")
+        if v_target < 1:
+            raise ValueError("v_target must be at least 1")
         self._mode = "collect_v"
         self._trigger_seq = self._seq - 1
         self._v_target = v_target

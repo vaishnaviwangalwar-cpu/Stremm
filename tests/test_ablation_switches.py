@@ -27,6 +27,15 @@ def test_block_bootstrap_promotes_a_clear_gain_and_not_noise():
     m, r, promote = test.decide(gain, 1.0, 0.05)
     assert promote and m > 0.25 and r > 0
     assert not test.decide(noise, 1.0, 0.05)[2]
+    # block larger than sample size must clamp cleanly instead of raising ValueError
+    m_small, _, _ = BlockBootstrapTest(resamples=50, block=30, seed=1).decide(
+        [0.4] * 10, 1.0, 0.05
+    )
+    assert m_small == pytest.approx(0.4)
+    with pytest.raises(ValueError):
+        BlockBootstrapTest(resamples=0)
+    with pytest.raises(ValueError):
+        BlockBootstrapTest(block=0)
 
 
 def test_block_bootstrap_is_wider_than_iid_for_dependent_differences():
@@ -88,6 +97,8 @@ def test_gradual_stream_mixes_concepts_between_start_and_end():
     assert 0.65 < after < 0.78  # fully new concept: only the items both rules label alike agree
     assert after < middle < early  # a gradual mix in between
     assert list(sea_stream(10, seed=1)) == list(sea_stream(10, seed=1))  # deterministic
+    with pytest.raises(ValueError):
+        list(sea_stream_gradual(10, width=0))
 
 
 def test_delta_replay_off_skips_the_replay_round():
