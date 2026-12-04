@@ -138,12 +138,14 @@ class Runtime:
 
     @property
     def job_active(self) -> bool:
-        return self._job is not None
+        with self._lock:
+            return self._job is not None
 
     @property
     def training_in_flight(self) -> bool:
         """True while the worker is training or replaying (not while waiting for labels)."""
-        return self._job is not None and self._job.phase in ("train", "replay")
+        with self._lock:
+            return self._job is not None and self._job.phase in ("train", "replay")
 
     # -- window handling --------------------------------------------------------------
     def _on_window(self, window: list[Item]) -> GateScore:
@@ -275,6 +277,9 @@ class Runtime:
                                                        "a_max_s": a_max})
             return
         champion = self.pointer.current()
+        if champion.version != job.champion_version:
+            self._end(job, "candidate_discarded", {"reason": "champion_changed"})
+            return
         validation = self.ingestion.validation_items
         result = self.validator.evaluate(
             champion.model, job.candidate, validation, job.training, job.delta_all,
@@ -391,7 +396,14 @@ class Runtime:
     def force_rollback(self) -> None:
         """Revert to the retained champion at once."""
         with self._lock:
+            if self._prev is None:
+                raise RuntimeError("no retained champion to roll back to")
             self._control("force_rollback")
+            if self._pending is not None:
+                pending = self._pending
+                self._pending = None
+                self._end(pending.job, "candidate_discarded",
+                          {"reason": "champion_changed", **pending.result.to_dict()})
             self._do_rollback("operator", {})
 
     @property
@@ -456,12 +468,16 @@ class Runtime:
         self._job = None
 
     # -- helpers ----------------------------------------------------------------------
+    def _is_idle(self) -> bool:
+        with self._lock:
+            return self._job is None or self._job.phase == "pending_approval"
+
     def wait_idle(self, timeout: float = 120.0) -> None:
         """Block until no job is running (a job waiting for approval counts as idle)."""
         deadline = time.monotonic() + timeout
-        while self._job is not None and self._job.phase != "pending_approval":
+        while not self._is_idle():
             self.poll()
-            if self._job is None or self._job.phase == "pending_approval":
+            if self._is_idle():
                 return
             if time.monotonic() > deadline:
                 raise TimeoutError("shadow job did not finish")

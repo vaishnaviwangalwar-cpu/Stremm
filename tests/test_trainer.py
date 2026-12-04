@@ -67,7 +67,7 @@ def test_killing_the_worker_does_not_affect_serving_and_the_trainer_recovers(tra
     while not trainer.worker_pids and time.monotonic() < deadline:
         time.sleep(0.05)
     (pid,) = trainer.worker_pids
-    os.kill(pid, signal.SIGKILL)
+    os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     for _ in range(100):  # serving keeps answering while the worker dies
         assert predictor.predict([0.0]).model_version == "v1"
     with pytest.raises(BrokenProcessPool):
