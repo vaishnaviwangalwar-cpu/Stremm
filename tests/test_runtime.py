@@ -44,6 +44,7 @@ def test_drift_triggers_shadow_training_and_a_validated_promotion(made):
                 seen.add(predictor.predict(probe).model_version)
             except Exception as exc:  # noqa: BLE001
                 errors.append(repr(exc))
+            time.sleep(0.001)  # pace serving so the tight loop does not starve the GIL on CI
 
     thread = threading.Thread(target=serve)
     thread.start()
