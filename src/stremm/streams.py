@@ -21,6 +21,10 @@ def sea_stream(
     seed: int = 0,
 ) -> Iterator[tuple[list[float], int]]:
     """Yield ``n`` labelled examples. ``thetas`` lists (start_index, theta) change points."""
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    if not 0.0 <= noise <= 1.0:
+        raise ValueError("noise must lie in [0, 1]")
     schedule = sorted(thetas)
     if not schedule or schedule[0][0] != 0:
         raise ValueError("the first concept must start at index 0")
@@ -49,6 +53,12 @@ def sea_stream_gradual(
 ) -> Iterator[tuple[list[float], int]]:
     """Gradual drift: between ``start`` and ``start + width`` each item follows the new concept
     with a probability that rises linearly from 0 to 1."""
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    if width < 1:
+        raise ValueError("width must be at least 1")
+    if not 0.0 <= noise <= 1.0:
+        raise ValueError("noise must lie in [0, 1]")
     rng = random.Random(seed)
     mix = random.Random(seed + 7919)
     for i in range(n):

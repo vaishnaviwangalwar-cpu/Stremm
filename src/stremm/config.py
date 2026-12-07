@@ -71,6 +71,36 @@ class Config:
             raise ValueError("require loss_cusum_k >= 0 and loss_cusum_h > 0")
         if self.k < 1 or self.max_concurrent_jobs < 1:
             raise ValueError("k and max_concurrent_jobs must be at least 1")
+        if self.window_size < 1 or self.buffer_cap < self.window_size:
+            raise ValueError("require window_size >= 1 and buffer_cap >= window_size")
+        if self.delta_log_cap is not None and self.delta_log_cap < 1:
+            raise ValueError("delta_log_cap must be at least 1")
+        if self.validation_size is not None and self.validation_size < 1:
+            raise ValueError("validation_size must be at least 1")
+        if self.min_train_items < 1:
+            raise ValueError("min_train_items must be at least 1")
+        if self.g_fraction <= 0:
+            raise ValueError("g_fraction must be positive")
+        if not 0.0 <= self.q <= 1.0:
+            raise ValueError("q must lie in [0, 1]")
+        if self.loss_warmup_windows < 1 or self.loss_min_labelled < 1:
+            raise ValueError("loss_warmup_windows and loss_min_labelled must be at least 1")
+        if self.loss_std_floor_fraction < 0:
+            raise ValueError("loss_std_floor_fraction must be non-negative")
+        if (
+            self.replay_size < 0
+            or self.max_replay_rounds < 0
+            or self.cooldown_cap < 0
+            or self.warmup_requests < 0
+        ):
+            raise ValueError(
+                "replay_size, max_replay_rounds, cooldown_cap, and warmup_requests "
+                "must be non-negative"
+            )
+        if self.rollback_window is not None and self.rollback_window < 0:
+            raise ValueError("rollback_window must be non-negative")
+        if self.a_max_factor < 0 or self.a_max_floor_seconds < 0:
+            raise ValueError("a_max_factor and a_max_floor_seconds must be non-negative")
 
     def to_dict(self) -> dict:
         return asdict(self)
