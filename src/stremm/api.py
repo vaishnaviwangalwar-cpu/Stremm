@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import hmac
 import io
+import math
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from . import __version__
 from .registry import Registry
@@ -26,6 +27,15 @@ from .serving import Predictor, ServingPointer
 
 class PredictRequest(BaseModel):
     x: list[float]
+
+    @field_validator("x")
+    @classmethod
+    def _validate_features(cls, v: list[float]) -> list[float]:
+        if not v:
+            raise ValueError("feature vector x must not be empty")
+        if not all(math.isfinite(item) for item in v):
+            raise ValueError("feature vector x must contain only finite values")
+        return v
 
 
 class PredictResponse(BaseModel):
@@ -62,12 +72,17 @@ def create_app(
             raise HTTPException(503, "no runtime is attached to this service")
         if not operator_key:
             raise HTTPException(403, "operator controls are disabled")
-        if x_operator_key is None or not hmac.compare_digest(x_operator_key, operator_key):
+        if x_operator_key is None or not hmac.compare_digest(
+            x_operator_key.encode("utf-8"), operator_key.encode("utf-8")
+        ):
             raise HTTPException(403, "invalid operator key")
 
     @app.post("/predict", response_model=PredictResponse)
     def predict(req: PredictRequest) -> PredictResponse:
-        result = predictor.predict(req.x)
+        try:
+            result = predictor.predict(req.x)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return PredictResponse(
             prediction=_py(result.value),
             model_version=result.model_version,
@@ -100,7 +115,7 @@ def create_app(
     def freeze(req: FreezeRequest) -> dict[str, Any]:
         assert runtime is not None
         runtime.set_frozen(req.frozen)
-        return {"frozen": runtime.frozen}
+        return {"frozen": req.frozen}
 
     @app.post("/control/rollback", dependencies=[Depends(operator)])
     def rollback() -> dict[str, Any]:
