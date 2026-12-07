@@ -52,3 +52,12 @@ def test_latency_is_measured_from_the_scheduled_arrival():
     time.sleep(1.0)
     samples = gen.stop()
     assert summarise(samples).p99_ms > 100.0  # the backlog grows; service time alone is 50 ms
+
+
+def test_load_generator_rejects_double_start():
+    gen = LoadGenerator(lambda: None, rate_per_s=20, threads=1, seed=0).start()
+    try:
+        with pytest.raises(RuntimeError):
+            gen.start()
+    finally:
+        gen.stop()

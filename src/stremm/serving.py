@@ -65,14 +65,18 @@ class ServingPointer:
 
 class Predictor:
     def __init__(self, pointer: ServingPointer, history: int = 256) -> None:
+        if history < 0:
+            raise ValueError("history must be non-negative")
         self.pointer = pointer
         self._recent: deque[Any] = deque(maxlen=history)  # encoded inputs, for warm-up
+        self._recent_lock = threading.Lock()
 
     def predict(self, raw: Any) -> Prediction:
         start = time.perf_counter()
         served = self.pointer.current()  # read once; the whole request uses this model
         x = served.encoder.encode(raw)
-        self._recent.append(x)
+        with self._recent_lock:
+            self._recent.append(x)
         value = served.model.predict(x)
         return Prediction(
             value=value,
@@ -83,4 +87,7 @@ class Predictor:
 
     def recent_inputs(self, n: int) -> list[Any]:
         """The ``n`` most recent encoded inputs, used to warm a candidate before the swap."""
-        return list(self._recent)[-n:] if n > 0 else []
+        if n <= 0:
+            return []
+        with self._recent_lock:
+            return list(self._recent)[-n:]

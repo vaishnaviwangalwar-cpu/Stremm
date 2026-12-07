@@ -95,6 +95,8 @@ class LoadGenerator:
             out.append(Sample(scheduled, (time.time() - scheduled) * 1000.0, ok))
 
     def start(self) -> LoadGenerator:
+        if any(w.is_alive() for w in self._workers):
+            raise RuntimeError("load generator is already running")
         self._stop.clear()
         self._samples = [[] for _ in range(self.threads)]
         self._workers = [

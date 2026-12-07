@@ -90,3 +90,38 @@ def test_no_mixed_version_responses_under_concurrent_swaps():
     assert not errors, errors[:3]
     assert counts["requests"] == 8 * 4000
     assert ptr.swaps > 100  # the test really exercised swapping
+
+
+def test_predictor_recent_inputs_is_thread_safe_under_concurrent_predict():
+    ptr = ServingPointer(served("v1", "A"))
+    predictor = Predictor(ptr, history=16)
+    stop = threading.Event()
+    errors: list[str] = []
+
+    def writer():
+        for i in range(5000):
+            try:
+                predictor.predict([float(i)])
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+                break
+        stop.set()
+
+    def reader():
+        while not stop.is_set():
+            try:
+                recent = predictor.recent_inputs(10)
+                assert len(recent) <= 10
+            except Exception as exc:  # noqa: BLE001
+                errors.append(repr(exc))
+                break
+
+    t_w = threading.Thread(target=writer)
+    t_r = threading.Thread(target=reader)
+    t_w.start()
+    t_r.start()
+    t_w.join()
+    t_r.join()
+    assert not errors, errors
+    with pytest.raises(ValueError):
+        Predictor(ptr, history=-1)

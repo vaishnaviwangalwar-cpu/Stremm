@@ -36,6 +36,8 @@ class JobOutput:
 
 
 def _init_worker(nice: int) -> None:
+    if not hasattr(os, "nice"):
+        return
     try:
         os.nice(nice)
     except OSError:  # not permitted on this platform; priority is best-effort
