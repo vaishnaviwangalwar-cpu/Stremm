@@ -16,7 +16,7 @@ class TorchClassifierAdapter:
     def __init__(self, model: nn.Module, *, lr: float = 0.01) -> None:
         if not math.isfinite(lr) or lr <= 0:
             raise ValueError("lr must be finite and positive")
-        self.model = model
+        self.model = model.eval()
         self.lr = lr
 
     def clone(self) -> "TorchClassifierAdapter":
@@ -33,12 +33,7 @@ class TorchClassifierAdapter:
 
     @torch.inference_mode()
     def _infer(self, x: Any) -> torch.Tensor:
-        training = self.model.training
-        try:
-            self.model.eval()
-            return self._logits([x])
-        finally:
-            self.model.train(training)
+        return self._logits([x])
 
     def predict(self, x: Any) -> int:
         return int(self._infer(x).argmax(dim=1).item())
@@ -59,7 +54,6 @@ class TorchClassifierAdapter:
         """Take one SGD step on the mean cross-entropy of the batch."""
         if not batch:
             return
-        training = self.model.training
         try:
             self.model.train()
             optimizer = torch.optim.SGD(self.model.parameters(), lr=self.lr)
@@ -69,4 +63,4 @@ class TorchClassifierAdapter:
             loss.backward()
             optimizer.step()
         finally:
-            self.model.train(training)
+            self.model.eval()
