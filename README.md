@@ -212,3 +212,24 @@ Workflow:
 ## Citation & License
 
 Licensed under [Apache-2.0](LICENSE). If you use Stremm in research, please cite [CITATION.cff](CITATION.cff).
+
+### Incremental PyTorch classification
+
+Install the optional dependency with `pip install -e ".[torch]"`. Use a CPU float32
+module that takes a batch of flat feature vectors and returns raw logits shaped
+(batch size, number of classes). Labels are zero-based integer class indices.
+
+```python
+import torch
+from stremm.adapter import validate_contract
+from stremm.wrappers.torch_classifier import TorchClassifierAdapter
+
+adapter = TorchClassifierAdapter(torch.nn.Linear(2, 2), lr=0.1)
+batch = [([1., 0.], 1), ([0., 1.], 0)]
+adapter.update(batch)
+validate_contract(adapter, [1., 0.], 1, train_batch=batch)
+```
+
+Each update takes one SGD step. Prediction uses the highest logit and loss is
+cross-entropy. Cloning copies the module so candidate training leaves the live
+model alone. Use batches large enough for any training-time layers in your module.
