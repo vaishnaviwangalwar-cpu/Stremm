@@ -132,6 +132,29 @@ with Registry("registry.db", config_hash=cfg.hash(), seed=cfg.seed) as registry:
 
 ---
 
+### Incremental PyTorch classification
+
+Install the optional dependency with `pip install -e ".[torch]"`. Use a CPU float32
+module that takes a batch of flat feature vectors and returns raw logits shaped
+(batch size, number of classes). Labels are zero-based integer class indices.
+
+```python
+import torch
+from stremm.adapter import validate_contract
+from stremm.wrappers.torch_classifier import TorchClassifierAdapter
+
+adapter = TorchClassifierAdapter(torch.nn.Linear(2, 2), lr=0.1)
+batch = [([1., 0.], 1), ([0., 1.], 0)]
+adapter.update(batch)
+validate_contract(adapter, [1., 0.], 1, train_batch=batch)
+```
+
+Each update takes one SGD step. Prediction uses the highest logit and loss is
+cross-entropy. Cloning copies the module so candidate training leaves the live
+model alone. Use batches large enough for any training-time layers in your module.
+Train a clone when serving predictions concurrently. The serving module stays in
+evaluation mode while the clone updates.
+
 ## HTTP Endpoints
 
 | Method | Path | Auth | Description |
